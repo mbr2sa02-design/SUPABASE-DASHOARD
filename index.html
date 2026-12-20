@@ -3096,6 +3096,8 @@ mainEl.addEventListener('click', e => {
     mainEl.scrollTop = mainScrollTop;
     return;
   }
+  const cupFeedBtn = e.target.closest('[data-cupfeed-publish]');
+  if(cupFeedBtn){ cupFeedPublishClick(cupFeedBtn); return; }
   // CUP/CUV tab: Achieved / Pending quick-filter cards (click again to clear back to "all")
   const cupcuvBtn = e.target.closest('[data-cupcuv-view]');
   if(cupcuvBtn){
@@ -4729,6 +4731,7 @@ async function doLogin(username, pin){
   try{ await window.storage.set(KEY_SESSION, JSON.stringify({ ...CURRENT_USER, loginAt: Date.now() }), false); }catch(e){}
   await loadCorrtrGeminiKeysForUser(); // pull this person's Gemini keys down, whichever device they're on
   startSessionWatch();
+  try{ cupFeedMaybePublish(); }catch(e){}
   return true;
 }
 async function doLogout(){
@@ -4757,6 +4760,90 @@ function queueSave(){
   clearTimeout(SAVE_TIMER);
   SAVE_TIMER = setTimeout(saveAll, 400);
 }
+/* ---- Sponsor list feed for the CUP / CUV Offline app ----
+   The CUP Offline app ships with a fixed list of children. So that new sponsors, changed sponsors
+   and newly registered RC show up there too, the dashboard publishes a SMALL derived document
+   (only the fields the CUP app displays; no monitoring, correspondence or photo data) to shared
+   storage under KEY_CUPFEED. The CUP app reads just that one document (cheap version check first)
+   and merges it into its list. Published automatically by an admin session whenever the roster
+   changes (see saveAll) and on demand from the CUP / CUV tab. */
+const KEY_CUPFEED = 'sd:cupfeed:v1';
+let _cupFeedTimer = null, _cupFeedBusy = false;
+const _CUPFEED_CAT = { sponsored:'s', available:'a', hold:'h', left:'l' };
+function cupFeedCategory(r){
+  let c = classifyStatus(r.RCStatus);
+  if(c === 'unclassified' && r.RCStatusKh){
+    const k = String(r.RCStatusKh).trim();
+    if(k.indexOf('ផ្អាក') >= 0) c = 'hold';
+    else if(k.indexOf('អាច') >= 0) c = 'available';
+    else if(k.indexOf('មានអ្នកទំនុកបំរុង') >= 0) c = 'sponsored';
+    else if(/ចាកចេញ|បញ្ចប់|ឈប់|ផ្ទេរ/.test(k)) c = 'left';
+  }
+  return c;
+}
+function buildCupFeedRows(){
+  const gKh = g => { const t = String(g||'').trim(); return /^m/i.test(t) ? 'ប្រុស' : (/^f/i.test(t) ? 'ស្រី' : t); };
+  const rows = [];
+  Object.values(DB.rc || {}).forEach(r => {
+    if(!r || !r.ChildID) return;
+    const code = _CUPFEED_CAT[cupFeedCategory(r)];
+    if(!code) return;
+    let sp = '', auto = 0;
+    try{ const d = sponsorKhDisplay(r); sp = String(d.text || r.SponsorNameEn || '').trim(); auto = (d.isAuto || !d.text) ? 1 : 0; }catch(e){ sp = String(r.SponsorNameKh || r.SponsorNameEn || '').trim(); auto = r.SponsorNameKh ? 0 : 1; }
+    rows.push({
+      i: String(r.ChildID).trim(),
+      s: code,
+      n: String(r.ChildNameKh || r.ChildNameEn || '').trim(),
+      g: gKh(r.GenderKh || r.Gender),
+      a: String(r.Age || r.AgeKh || '').trim(),
+      v: String(r.VillageKh || normalizeVillageName(r.CommunityName) || '').trim(),
+      e: [r.EducationLevelKh, r.GradeKh].map(x => String(x||'').trim()).filter(Boolean).join(' '),
+      m: String(r.MotherNameKh || r.MotherName || '').trim(),
+      f: String(r.FatherNameKh || r.FatherName || '').trim(),
+      sp: sp,
+      sa: auto,                                     // 1 = Khmer spelling is only an automatic guess / English fallback (not verified)
+      ac: String(r.SponsorAccount || '').trim()     // sponsor account — lets the CUP app notice that a child's sponsor changed
+    });
+  });
+  rows.sort((a,b) => a.i < b.i ? -1 : (a.i > b.i ? 1 : 0));
+  return rows;
+}
+// force=true: manual button (always reports back). Otherwise silent, admin-only, and skipped when nothing changed.
+async function publishCupFeed(force){
+  if(_cupFeedBusy) return { ok:false, msg:'busy' };
+  if(typeof _LOAD_FAILED !== 'undefined' && _LOAD_FAILED.has(KEY_RC)) return { ok:false, msg:'RC roster did not load this session — not publishing.' };
+  const rows = buildCupFeedRows();
+  if(!rows.length) return { ok:false, msg:'No RC to publish.' };
+  _cupFeedBusy = true;
+  try{
+    const json = JSON.stringify({ v:1, rows });
+    let same = false;
+    try{ const cur = await window.storage.get(KEY_CUPFEED, SHARED); same = !!(cur && cur.value === json); }catch(e){}
+    if(!same) await window.storage.set(KEY_CUPFEED, json, SHARED);
+    const sp = rows.filter(x => x.s === 's').length;
+    return { ok:true, changed:!same, total:rows.length, sponsored:sp };
+  }catch(e){
+    console.warn('[cup feed] publish failed', e);
+    return { ok:false, msg:String(e && e.message || e) };
+  }finally{ _cupFeedBusy = false; }
+}
+function cupFeedMaybePublish(){
+  if(!CURRENT_USER || CURRENT_USER.role !== 'admin') return;
+  clearTimeout(_cupFeedTimer);
+  _cupFeedTimer = setTimeout(() => { publishCupFeed(false); }, 4000);
+}
+async function cupFeedPublishClick(btn){
+  const st = document.getElementById('cupFeedStatus');
+  if(btn) btn.disabled = true;
+  if(st) st.textContent = '⏳ …';
+  const res = await publishCupFeed(true);
+  if(btn) btn.disabled = false;
+  const msg = res.ok
+    ? ('✓ ' + (res.changed ? 'បានផ្ញើ · Published' : 'ទាន់សម័យរួចហើយ · Already up to date') + ' — ' + res.total.toLocaleString() + ' RC (' + res.sponsored.toLocaleString() + ' sponsored)')
+    : ('✗ ' + (res.msg || 'Failed'));
+  if(st) st.textContent = msg;
+  showToast(msg);
+}
 async function saveAll(){
   // Never write back a key that failed to load — DB.* for that key is just an
   // empty in-memory fallback, and saving it would permanently wipe the good
@@ -4774,6 +4861,7 @@ async function saveAll(){
   if(!skip(KEY_SPONSORKH)) try{ await window.storage.set(KEY_SPONSORKH, JSON.stringify(DB.sponsorKh), SHARED); }catch(e){ sdShowStorageError(e); }
   if(!skip(KEY_USERS)) try{ await window.storage.set(KEY_USERS, JSON.stringify(USERS), SHARED); }catch(e){ sdShowStorageError(e); }
   if(!skip(KEY_PHOTOLOCK)) try{ await window.storage.set(KEY_PHOTOLOCK, JSON.stringify(PHOTO_LOCK), SHARED); }catch(e){ sdShowStorageError(e); }
+  try{ if(!_LOAD_FAILED.has(KEY_RC)) cupFeedMaybePublish(); }catch(e){}   // keep the CUP Offline app's sponsor list in step with the roster
 }
 async function saveAppHub(){
   try{ await window.storage.set(KEY_APPHUB, JSON.stringify(DB.appHub), SHARED); }catch(e){ sdShowStorageError(e); }
@@ -13684,6 +13772,12 @@ function renderCupCuv(){
   <div class="sd-header">
     <div><h1 class="khmer">${Lc('cupcuv')}</h1></div>
   </div>
+  ${(CURRENT_USER && CURRENT_USER.role === 'admin') ? `
+  <div class="sd-card" style="margin-bottom:12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+    <div class="khmer" style="flex:1 1 260px;font-size:13px;">បញ្ជីកុមារ និងអ្នកឧបត្ថម្ភសម្រាប់កម្មវិធី CUP/CUV Offline · Sponsor list for the CUP/CUV Offline app<br><small style="opacity:.7;">ផ្ញើដោយស្វ័យប្រវត្តិពេលបញ្ជី RC ផ្លាស់ប្តូរ · Sent automatically whenever the RC roster changes (admin session).</small></div>
+    <button class="sd-btn gold small" data-cupfeed-publish>🔄 Publish now</button>
+    <span id="cupFeedStatus" style="font-size:12px;"></span>
+  </div>` : ''}
   <div class="sd-grid sd-kpis">
     <div class="sd-card sd-kpi"><div class="num">${ach.total}</div><div class="lbl khmer">សរុប RC មានទិន្នន័យ · Total RC with Data</div></div>
     <div class="sd-card sd-kpi sd-kpi-click teal${isAch?' active':''}" data-cupcuv-view="achieved" style="cursor:pointer;"><div class="num">${ach.achieved}</div><div class="lbl khmer">សម្រេច (CUP+CUV អនុម័ត) · Achieved (Both Approved)</div></div>
@@ -16788,6 +16882,7 @@ async function focusStart(){
   syncAllSponsorKhFromMap();
   if(CURRENT_USER) startSessionWatch();
   render();
+  try{ cupFeedMaybePublish(); }catch(e){}
   // Deep link into a specific tab, e.g. opening with "?tab=mytasks" (or "#mytasks")
   // jumps straight to My Tasks instead of the Welcome screen — used by the
   // Telegram daily digest link so it opens right on your task list, not the
