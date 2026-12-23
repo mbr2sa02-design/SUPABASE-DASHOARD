@@ -2573,6 +2573,290 @@ let CORRTR_SAVE_BUSY = false;        // true while a "Save to RC file" write is 
 let CORRTR_ARCHIVE_OPEN = false;     // whether the "Saved letters" archive/browse panel is expanded
 let CORRTR_ARCHIVE_SEARCH = '';      // free-text filter (RC code, name, or village) inside the archive panel
 let CORRTR_ARCHIVE_VILLAGE = '';     // village filter inside the archive panel ('' = every village)
+/* ---- Khmer translation quality: shared model choice + style guide ----
+   Uses the stronger Flash model first. If every saved key is rate-limited on it (or it is
+   unavailable), falls back to Flash-Lite so staff can keep working. */
+const SD_TR_MODEL = 'gemini-3.8-flash';
+const SD_TR_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const SD_KH_STYLE = `
+
+KHMER STYLE GUIDE (applies to all Khmer you write):
+- The word "sponsor" is always អ្នកទំនុកបំរុង. Never use any other word for sponsor.
+- Translate the meaning, not word by word. Write as a Cambodian would naturally write a kind personal letter.
+- Use everyday words that a rural child understands. Avoid bookish, royal or monastic vocabulary unless the source is about royalty or monks.
+- Reorder sentences into Khmer word order and split long English sentences into short ones.
+- Drop pronouns where Khmer would. Avoid literal passives, and do not use ត្រូវបាន for good or neutral events.
+- When a sponsor addresses the child, call the child ប្អូន consistently.
+- Turn English idioms and set phrases into their Khmer equivalent meaning.
+- End sentences with ។ and keep the source paragraph breaks.
+- Use Khmer script only. NEVER write any Thai letter, vowel, tone mark or digit; Thai and Khmer are different scripts.
+- Never mix in letters from any other language (Thai, Lao, Burmese, Chinese, English and so on), and never put a number inside a word.
+- Countries and well-known places must use their standard Khmer names, never a sound-by-sound spelling. For example: United States / USA / America = សហរដ្ឋអាមេរិក, United Kingdom = ចក្រភពអង់គ្លេស, Australia = អូស្ត្រាលី, Canada = កាណាដា, New Zealand = នូវែលសេឡង់, Cambodia = កម្ពុជា. This also applies when a rule asks you to transliterate place names.
+- Before answering, reread your Khmer and rewrite anything that sounds translated, without changing the meaning.
+
+SPELLING CHECK (do this silently before answering; a child will read this, so every word must be complete):
+Proofread your Khmer ONE WORD AT A TIME. Spell out each word character by character and check that:
+- no consonant is missing, including the final consonant
+- no dependent vowel (ា ិ ី ឹ ឺ ុ ូ ួ ើ ឿ ៀ េ ែ ៃ ោ ៅ ំ ះ) is missing or wrong
+- no subscript consonant (្ + consonant) is missing
+- no sign (់ ៉ ៊ ័ ៌ ៍) is missing
+- characters are in order: consonant, subscript, vowel, then final sign; a shifter (៉ ៊) goes before the vowel
+If you are unsure how a word is spelled, use a simpler common word you are sure of.
+Then compare with the source sentence by sentence: nothing may be left out or added.
+Spelling examples (wrong → correct): ខ្ញំ → ខ្ញុំ, សំបុត → សំបុត្រ, សបាយ → សប្បាយ, គួសារ → គ្រួសារ, អធិស្ឋន → អធិស្ឋាន, សិក្ស → សិក្សា
+
+Examples of the style (examples only, never copy their content into a letter):
+EN: I hope this letter finds you well.
+KH: សង្ឃឹមថាប្អូនសុខសប្បាយ។
+EN: Thank you for your letter. I was so happy to hear from you.
+KH: អរគុណសម្រាប់សំបុត្ររបស់ប្អូន។ ខ្ញុំសប្បាយចិត្តខ្លាំងណាស់ដែលបានដឹងដំណឹងពីប្អូន។
+EN: How is school going? What is your favorite subject?
+KH: ការរៀនសូត្ររបស់ប្អូនយ៉ាងម៉េចដែរ? ប្អូនចូលចិត្តមុខវិជ្ជាអ្វីជាងគេ?
+EN: We are keeping you and your family in our prayers.
+KH: យើងតែងតែអធិស្ឋានឲ្យប្អូន និងក្រុមគ្រួសារ។`;
+/* ---- Bible verses: official Khmer wording only ----
+   Gemini never translates a quoted verse. It returns a token with the English reference and we
+   insert the text staff pasted from the official Khmer Bible (saved once, shared by the team). */
+const KEY_BIBLE_VERSES = 'sd:corrtr:bibleverses:v1';
+let BIBLE_VERSES = {};
+const BIBLE_UNOFFICIAL = {}; // unofficial wording shown in letters -> English reference
+const SD_BIBLE_RULE = `
+
+BIBLE VERSES (this rule overrides every other rule, including the ones about names and Latin letters):
+- Wherever the letter quotes a verse, replace the quoted words AND its reference with one token: [[VERSE|Book chapter:verse|Khmer reference|Khmer translation]].
+- The first part uses the full English book name, for example John 3:16 or Proverbs 3:5-6. The second part is that reference in Khmer. The third part is your faithful, simple Khmer translation of ONLY the words quoted in the letter; do not add words from memory.
+- If a verse is quoted without a reference and you are not certain where it is from, or you had to identify the reference yourself, add ? after VERSE: [[VERSE?|Book chapter:verse|Khmer reference|Khmer translation]].
+- A reference that is only mentioned, with no quoted words, is translated as normal.`;
+function bibleRefKey(ref){
+  return String(ref || '').toLowerCase().replace(/[–—]/g, '-').replace(/[\s.]+/g, '').replace(/^psalms/, 'psalm').replace(/^songofsolomon/, 'songofsongs');
+}
+/* Automatic lookup of Khmer Standard Version 2005 through the YouVersion Platform API.
+   Needs an app key whose account has access to that version. Text is not saved to the library. */
+const KEY_YVP_APP_KEY = 'sd:corrtr:yvpkey:v1';
+const YVP_KHSV_ID = 85;
+let YVP_APP_KEY = '', YVP_LAST_ERROR = '';
+const YVP_CACHE = {};
+const BIBLE_USFM = {genesis:'GEN',exodus:'EXO',leviticus:'LEV',numbers:'NUM',deuteronomy:'DEU',joshua:'JOS',judges:'JDG',ruth:'RUT','1samuel':'1SA','2samuel':'2SA','1kings':'1KI','2kings':'2KI','1chronicles':'1CH','2chronicles':'2CH',ezra:'EZR',nehemiah:'NEH',esther:'EST',job:'JOB',psalm:'PSA',proverbs:'PRO',ecclesiastes:'ECC',songofsongs:'SNG',isaiah:'ISA',jeremiah:'JER',lamentations:'LAM',ezekiel:'EZK',daniel:'DAN',hosea:'HOS',joel:'JOL',amos:'AMO',obadiah:'OBA',jonah:'JON',micah:'MIC',nahum:'NAM',habakkuk:'HAB',zephaniah:'ZEP',haggai:'HAG',zechariah:'ZEC',malachi:'MAL',matthew:'MAT',mark:'MRK',luke:'LUK',john:'JHN',acts:'ACT',romans:'ROM','1corinthians':'1CO','2corinthians':'2CO',galatians:'GAL',ephesians:'EPH',philippians:'PHP',colossians:'COL','1thessalonians':'1TH','2thessalonians':'2TH','1timothy':'1TI','2timothy':'2TI',titus:'TIT',philemon:'PHM',hebrews:'HEB',james:'JAS','1peter':'1PE','2peter':'2PE','1john':'1JN','2john':'2JN','3john':'3JN',jude:'JUD',revelation:'REV'};
+async function fetchKhsvVerse(ref){
+  const k = bibleRefKey(ref);
+  if(YVP_CACHE[k]) return YVP_CACHE[k];
+  const m = k.match(/^([1-3]?[a-z]+)(\d+):(\d+)(?:-(\d+))?$/);
+  if(!YVP_APP_KEY || !m || !BIBLE_USFM[m[1]]) return null;
+  const id = BIBLE_USFM[m[1]] + '.' + m[2] + '.' + m[3] + (m[4] ? '-' + m[4] : '');
+  try{
+    const r = await fetch(`https://api.youversion.com/v1/bibles/${YVP_KHSV_ID}/passages/${id}`, { headers: { 'X-YVP-App-Key': YVP_APP_KEY } });
+    if(!r.ok){ YVP_LAST_ERROR = r.status === 403 ? 'This app key has no permission for គខប 2005' : 'YouVersion error ' + r.status; return null; }
+    const d = await r.json();
+    const text = String(d.content || '').trim();
+    if(!text) return null;
+    YVP_LAST_ERROR = '';
+    return (YVP_CACHE[k] = { ref, khRef: (d.reference || ref) + ' គខប', text });
+  }catch(e){ YVP_LAST_ERROR = 'Could not connect to YouVersion'; return null; }
+}
+async function loadBibleVerses(){
+  try{ const r = await window.storage.get(KEY_BIBLE_VERSES, SHARED); if(r) BIBLE_VERSES = JSON.parse(r.value) || {}; }catch(e){}
+  try{ const k = await window.storage.get(KEY_YVP_APP_KEY, SHARED); if(k) YVP_APP_KEY = k.value || ''; }catch(e){}
+}
+function bibleVerseText(v){ return '“' + v.text + '” (' + v.khRef + ')'; }
+async function applyBibleVerses(text){
+  await loadBibleVerses();
+  text = await sdFixThai(text);
+  const found = {};
+  for(const m of String(text || '').matchAll(/\[\[VERSE\??\|([^\]|]+)[^\]]*\]\]/g)){
+    const k = bibleRefKey(m[1].trim());
+    found[k] = BIBLE_VERSES[k] || await fetchKhsvVerse(m[1].trim());
+  }
+  return String(text || '').replace(/\[\[VERSE(\??)\|([^\]|]+)(?:\|([^\]|]*))?(?:\|([^\]]*))?\]\]/g, (m, unsure, ref, khRef, own) => {
+    ref = ref.trim();
+    const v = found[bibleRefKey(ref)];
+    const check = unsure ? ' 【សូមផ្ទៀងផ្ទាត់ខ: ' + ref + '】' : '';
+    if(v) return bibleVerseText(v) + check;
+    own = String(own || '').trim().replace(/^[“"]+|[”"]+$/g, '');
+    if(!own) return '【ខគម្ពីរ: ' + ref + '】' + check;
+    const temp = '“' + own + '” (' + (String(khRef || '').trim() || ref) + ' · ប្រែពីសំបុត្រ មិនមែនពាក្យក្នុងព្រះគម្ពីរផ្លូវការ)';
+    BIBLE_UNOFFICIAL[temp] = ref;
+    return temp + check;
+  });
+}
+function fillBibleMarkers(text){
+  let t = String(text || '');
+  Object.keys(BIBLE_UNOFFICIAL).forEach(temp => {
+    const v = BIBLE_VERSES[bibleRefKey(BIBLE_UNOFFICIAL[temp])];
+    if(v) t = t.split(temp).join(bibleVerseText(v));
+  });
+  return t.replace(/【ខគម្ពីរ: ([^】]+)】/g, (m, ref) => {
+    const v = BIBLE_VERSES[bibleRefKey(ref)];
+    return v ? bibleVerseText(v) : m;
+  });
+}
+function bibleMissingRefs(){
+  const all = [CORRTR_OUTPUT].concat((BATCH.items || []).map(it => it.translation)).join(' ');
+  return Array.from(new Set(Array.from(all.matchAll(/【ខគម្ពីរ: ([^】]+)】/g), m => m[1])
+    .concat(Object.keys(BIBLE_UNOFFICIAL).filter(t => all.includes(t)).map(t => BIBLE_UNOFFICIAL[t]))));
+}
+function parseBibleCsv(src){
+  const rows = []; let row = [], cell = '', quoted = false;
+  const t = String(src).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n') + '\n';
+  for(let i = 0; i < t.length; i++){
+    const c = t[i];
+    if(quoted){
+      if(c !== '"') cell += c;
+      else if(t[i+1] === '"'){ cell += '"'; i++; }
+      else quoted = false;
+    } else if(c === '"') quoted = true;
+    else if(c === ',' || c === '\n'){
+      row.push(cell.trim()); cell = '';
+      if(c === '\n'){ rows.push(row); row = []; }
+    } else cell += c;
+  }
+  return rows.filter(r => r.length >= 3 && /\d+:\d+/.test(r[0]) && r[1] && r[2]);
+}
+document.addEventListener('change', async e => {
+  if(!e.target || e.target.id !== 'bibleCsv' || !e.target.files[0]) return;
+  const rows = parseBibleCsv(await e.target.files[0].text());
+  if(!rows.length){ showToast('No verses found. Check the three columns.'); return; }
+  const out = document.getElementById('corrtrOutput'); if(out) CORRTR_OUTPUT = out.value;
+  await loadBibleVerses(); // keep verses other people have saved
+  rows.forEach(([ref, khRef, text]) => { BIBLE_VERSES[bibleRefKey(ref)] = { ref, khRef, text }; });
+  try{ await window.storage.set(KEY_BIBLE_VERSES, JSON.stringify(BIBLE_VERSES), SHARED); }catch(err){ showToast('Could not save the verses'); return; }
+  CORRTR_OUTPUT = fillBibleMarkers(CORRTR_OUTPUT);
+  (BATCH.items || []).forEach(it => { if(it.translation) it.translation = fillBibleMarkers(it.translation); });
+  render();
+  showToast(rows.length + ' verses imported');
+});
+function bibleCardHtml(){
+  const missing = bibleMissingRefs();
+  return `<div class="sd-card" style="margin-bottom:16px;">
+    <div class="sd-section-title khmer">ខគម្ពីរផ្លូវការ · Official Bible verses (${Object.keys(BIBLE_VERSES).length} saved)</div>
+    <div style="margin-bottom:8px;">
+      <input class="sd-input" id="yvpKey" type="password" placeholder="${YVP_APP_KEY ? 'YouVersion app key saved' : 'YouVersion app key (automatic គខប 2005)'}" style="max-width:300px;"/>
+      <button class="sd-btn ghost small" id="btnYvpSave" type="button">Save key</button>
+      ${YVP_LAST_ERROR ? `<div class="sd-msg err">${esc(YVP_LAST_ERROR)}</div>` : ''}
+    </div>
+    <div class="sub" style="margin-bottom:8px;">If a verse is not filled automatically, copy the verse from the official Khmer Bible app or printed Bible. Use the same version every time. Do not type from memory or use a translator.</div>
+    ${missing.length ? `<div class="sd-msg err" style="margin-bottom:8px;">Verses still needed: ${esc(missing.join(', '))}</div>` : ''}
+    <input class="sd-input" id="bibleRefEn" placeholder="English reference, e.g. John 3:16" value="${esc(missing[0] || '')}" style="max-width:260px;"/>
+    <input class="sd-input khmer" id="bibleRefKh" placeholder="Khmer reference, as printed" style="max-width:260px;"/>
+    <textarea class="sd-input khmer" id="bibleText" placeholder="Paste the official Khmer verse text" style="width:100%;min-height:70px;margin-top:8px;"></textarea>
+    <button class="sd-btn gold small" id="btnBibleSave" type="button" style="margin-top:8px;">💾 Save verse and fill letters</button>
+    <div class="sub" style="margin-top:10px;">Import many verses at once (CSV UTF-8, three columns: English reference, Khmer reference, verse text):</div>
+    <input type="file" id="bibleCsv" accept=".csv,text/csv"/>
+  </div>`;
+}
+document.addEventListener('click', async e => {
+  if(!e.target.closest || !e.target.closest('#btnYvpSave')) return;
+  const key = ((document.getElementById('yvpKey') || {}).value || '').trim();
+  if(!key) return;
+  try{ await window.storage.set(KEY_YVP_APP_KEY, key, SHARED); }catch(err){ showToast('Could not save the key'); return; }
+  YVP_APP_KEY = key; YVP_LAST_ERROR = '';
+  const out = document.getElementById('corrtrOutput'); if(out) CORRTR_OUTPUT = out.value;
+  for(const ref of bibleMissingRefs()){
+    const v = await fetchKhsvVerse(ref);
+    if(!v) continue;
+    const put = t => Object.keys(BIBLE_UNOFFICIAL).filter(u => BIBLE_UNOFFICIAL[u] === ref).concat('【ខគម្ពីរ: ' + ref + '】').reduce((a, u) => a.split(u).join(bibleVerseText(v)), String(t || ''));
+    CORRTR_OUTPUT = put(CORRTR_OUTPUT);
+    (BATCH.items || []).forEach(it => { if(it.translation) it.translation = put(it.translation); });
+  }
+  showToast(YVP_LAST_ERROR || 'Key saved. Verses will now fill automatically where available.');
+  render();
+});
+document.addEventListener('click', async e => {
+  if(!e.target.closest || !e.target.closest('#btnBibleSave')) return;
+  const val = id => ((document.getElementById(id) || {}).value || '').trim();
+  const ref = val('bibleRefEn'), khRef = val('bibleRefKh'), text = val('bibleText').replace(/^[“"]+|[”"]+$/g, '');
+  if(!ref || !khRef || !text){ showToast('Please fill in all three boxes'); return; }
+  const out = document.getElementById('corrtrOutput'); if(out) CORRTR_OUTPUT = out.value;
+  BIBLE_VERSES = await saveOverlayEntry(KEY_BIBLE_VERSES, bibleRefKey(ref), { ref, khRef, text });
+  CORRTR_OUTPUT = fillBibleMarkers(CORRTR_OUTPUT);
+  (BATCH.items || []).forEach(it => { if(it.translation) it.translation = fillBibleMarkers(it.translation); });
+  render();
+  showToast('Verse saved. Check the letter, then save or download it again.');
+});
+
+/* ---- Thai characters must never reach a Khmer letter ----
+   Checks the result and asks Gemini to rewrite it (up to 2 tries). The baht sign is allowed. */
+const SD_THAI_RE = /[\u0E01-\u0E3A\u0E40-\u0E5B\u0E80-\u0EFF\u1000-\u109F\u0400-\u04FF\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+// Team wording: a sponsor is always អ្នកទំនុកបំរុង, whatever the translation engine chose.
+function sdSponsorTerm(t){ return String(t || '').replace(/អ្នក[\u200B\u200C\u200D\s]*ឧបត្ថម្ភ/g, 'អ្នកទំនុកបំរុង'); }
+async function sdFixThai(text){
+  let out = String(text || '').replace(/[\u0E50-\u0E59]/g, d => String.fromCharCode(d.charCodeAt(0) - 0x0E50 + 0x17E0))
+    .replace(/យូណាយ[^\s។!?,]*\s*ស្ត[េែ]ត(?:ស៍|ស)?/g, 'សហរដ្ឋអាមេរិក');
+  out = sdSponsorTerm(out);
+  for(let i = 0; i < 2 && SD_THAI_RE.test(out); i++){
+    const keys = CORRTR_GEMINI_KEYS || [];
+    const k = keys[CORRTR_GEMINI_ACTIVE_IDX] || keys[0];
+    if(!k || !k.key) break;
+    try{
+      const resp = await sdTranslateFetch(k.key.trim(), {
+        systemInstruction: { parts: [{ text: 'The Khmer text below wrongly contains characters from another language. Replace each affected word with the correct Khmer word. Change nothing else. Keep paragraph breaks and keep any [[...]] tokens exactly. Output only the corrected text.' }] },
+        contents: [{ role: 'user', parts: [{ text: out }] }]
+      });
+      if(!resp.ok) break;
+      const data = await resp.json();
+      const parts = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
+      const fixed = Array.isArray(parts) ? parts.map(p => p.text || '').join('').trim() : '';
+      if(!fixed || fixed.length < out.length * 0.7) break; // never accept a cut-off rewrite
+      out = fixed;
+    }catch(e){ break; }
+  }
+  if(SD_THAI_RE.test(out)) showToast('នៅមានអក្សរភាសាផ្សេង សូមពិនិត្យ · Foreign letters remain, please check the letter');
+  return out;
+}
+/* Second Gemini call: spelling proofread of the finished Khmer. Runs before official Bible verses are
+   inserted, so their wording is never touched. If it fails or looks unsafe, the draft is kept. */
+const SD_PROOF_PROMPT = `You are a strict Khmer spelling proofreader. You receive an English letter and its Khmer translation.
+Check the Khmer word by word for missing or wrong consonants, final consonants, dependent vowels, subscripts and signs. Then check that no sentence or detail from the English is missing.
+Fix only real errors. Do not rewrite correct text. Keep names, numbers, paragraph breaks, 【...】 and [[...]] markers exactly as they are. "sponsor" is always អ្នកទំនុកបំរុង. Use Khmer script only.
+Output only the corrected Khmer letter.`;
+function sdProofLooksSafe(draft, fixed){
+  const marks = t => (t.match(/\[\[VERSE\??\|[^|\]]*|【[^】]*】/g) || []).join('~');
+  const nums = t => (t.match(/[0-9\u17E0-\u17E9]+/g) || []).join(',');
+  const latin = t => (t.replace(/\[\[[^\]]*\]\]|【[^】]*】/g, '').match(/[A-Za-z]/g) || []).length;
+  return !!fixed && fixed.length >= draft.length * 0.85 && fixed.length <= draft.length * 1.2 &&
+    marks(fixed) === marks(draft) && nums(fixed) === nums(draft) && latin(fixed) <= latin(draft);
+}
+async function sdProofreadKhmer(english, draft){
+  if(!String(draft || '').trim()) return { text: draft, checked: true };
+  try{
+    const fixed = await batchGeminiCall(SD_PROOF_PROMPT, 'ENGLISH LETTER:\n' + english + '\n\nKHMER TRANSLATION:\n' + draft);
+    if(sdProofLooksSafe(draft, fixed)) return { text: fixed, checked: true };
+  }catch(e){}
+  return { text: draft, checked: false };
+}
+function sdProofNotice(checked){
+  if(!checked) showToast('មិនបានពិនិត្យអក្ខរាវិរុទ្ធលើកទីពីរ សូមអានផ្ទៀងផ្ទាត់ · The second spelling check did not run, please read carefully');
+}
+let _sdTrFallbackNoticeAt = 0;
+let _sdTrMainBusyUntil = 0;
+async function sdTranslateFetch(apiKey, body){
+  const post = (model, key, payload) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+  });
+  // Low thinking level = much faster replies. If the API rejects the setting, send without it.
+  const { think, ...req } = body; // translation and proofreading ask for 'high'; other jobs stay 'low'
+  body = req;
+  const call = async (model, key) => {
+    const fast = { ...body, generationConfig: { ...(body.generationConfig || {}), thinkingConfig: { thinkingLevel: think || 'low' } } };
+    const r = await post(model, key, fast);
+    return r.status === 400 ? post(model, key, body) : r;
+  };
+  const others = (CORRTR_GEMINI_KEYS || []).map(k => (k && k.key || '').trim()).filter(k => k && k !== apiKey);
+  const tryMain = Date.now() > _sdTrMainBusyUntil;
+  for(const key of (tryMain ? [apiKey, ...others] : [])){
+    const resp = await call(SD_TR_MODEL, key);
+    if(resp.ok) return resp;
+    if(resp.status === 404 || resp.status >= 500) break; // model problem: another key will not help
+    if(resp.status !== 429 && key === apiKey) return resp; // bad key etc: let the caller's rotation handle it
+  }
+  if(tryMain) _sdTrMainBusyUntil = Date.now() + 60000; // do not retry a busy model on every letter
+  const resp = await call(SD_TR_FALLBACK_MODEL, apiKey);
+  if(resp.ok && Date.now() - _sdTrFallbackNoticeAt > 60000){
+    _sdTrFallbackNoticeAt = Date.now();
+    showToast('កំពុងប្រើម៉ូដែលបម្រុង សូមពិនិត្យអត្ថបទបកប្រែ · Using the backup model, please check the Khmer carefully');
+  }
+  return resp;
+}
+
 let CORRTR_ENGINE = 'google';        // which engine translates: 'google' (Google Translate, free, no key) | 'gemini' (Gemini AI, needs a personal API key)
 let CORRTR_GEMINI_KEYS = [];         // list of {label, key} — personal Gemini API keys, tried in order; auto-rotates to the next when one hits its quota
 let CORRTR_GEMINI_ACTIVE_IDX = 0;    // index into CORRTR_GEMINI_KEYS of the key that worked last time — resume from here, not always key #1
@@ -4177,13 +4461,13 @@ function khGenderText(g, genderKh){
   return g || '';
 }
 // Matches the roster's Google Sheet formula:
-// =IF(L5="2- Sponsored","មានអ្នកទំនុកបំរុង", IF(L5="1- Available","គ្មានអ្នកទំនុកបម្រុង",
+// =IF(L5="2- Sponsored","មានអ្នកទំនុកបំរុង", IF(L5="1- Available","គ្មានអ្នកទំនុកបំរុង",
 // IF(L5="3- Hold","កុមារហូល", IF(L5="4 - Left Programme","ចាកចេញពីកម្មវិធី",""))))
 // Exact-matched first (so new RC translate identically to the sheet); falls back to the
 // broader classifyStatus() keyword-guess for any raw wording that isn't one of those four.
 const RC_STATUS_FORMULA_KH = {
   '2- sponsored': 'មានអ្នកទំនុកបំរុង',
-  '1- available': 'គ្មានអ្នកទំនុកបម្រុង',
+  '1- available': 'គ្មានអ្នកទំនុកបំរុង',
   '3- hold': 'កុមារហូល',
   '4 - left programme': 'ចាកចេញពីកម្មវិធី',
   '4- left programme': 'ចាកចេញពីកម្មវិធី'
@@ -4703,6 +4987,7 @@ async function loadAll(){
   // Gemini API keys sync per logged-in user (not per browser) — must run after
   // CURRENT_USER is known, so it's here rather than up with the other personal
   // settings above.
+  await loadBibleVerses();
   await loadCorrtrGeminiKeysForUser();
   try{
     const ca = await window.storage.get(KEY_CORR_ACTS, SHARED);
@@ -4730,6 +5015,7 @@ async function doLogin(username, pin){
   if(!u) return false;
   CURRENT_USER = { username: u.username, role: u.role, displayName: u.displayName };
   try{ await window.storage.set(KEY_SESSION, JSON.stringify({ ...CURRENT_USER, loginAt: Date.now() }), false); }catch(e){}
+  await loadBibleVerses();
   await loadCorrtrGeminiKeysForUser(); // pull this person's Gemini keys down, whichever device they're on
   startSessionWatch();
   try{ cupFeedMaybePublish(); }catch(e){}
@@ -7475,7 +7761,7 @@ function corrLetterDirectionToggleHtml(){
   return `
   <div class="sd-row" style="gap:8px; flex-wrap:wrap; margin-bottom:14px;">
     <button class="sd-btn ${CORRTR_DIRECTION==='en2kh'?'gold':'ghost'}" data-corrtr-dir="en2kh" type="button">
-      💌➜👧 <span class="khmer">សំបុត្រពីអ្នកឧបត្ថម្ភ (EN → ខ្មែរងាយស្រួល)</span> · Sponsor letter → Simple Khmer for child
+      💌➜👧 <span class="khmer">សំបុត្រពីអ្នកទំនុកបំរុង (EN → ខ្មែរងាយស្រួល)</span> · Sponsor letter → Simple Khmer for child
     </button>
     <button class="sd-btn ${CORRTR_DIRECTION==='kh2en'?'gold':'ghost'}" data-corrtr-dir="kh2en" type="button">
       👧➜💌 <span class="khmer">សំបុត្រពីកុមារ (ខ្មែរ → English ងាយស្រួល)</span> · Child letter → Simple English for sponsor
@@ -7635,7 +7921,6 @@ function corrLetterArchiveHtml(){
      (no English left, names written in Khmer, numbers kept, Khmer really present, back-translation
      similarity)  ->  auto-fix what it can  ->  ONE printable Word file with every RC ID.
    Works with any number of rows. Uses the engine chosen above (Google Translate or Gemini). */
-const BATCH_GEMINI_MODEL = 'gemini-3.5-flash-lite'; // same model the single-letter Gemini engine uses
 const BATCH = {
   rows: [], fileName: '', csvError: '', dupRemoved: 0,
   photos: {}, photoCount: 0, photoBusy: false, photoMsg: '',
@@ -7823,7 +8108,7 @@ async function batchGoogleLines(text, sl, tl){
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
-async function batchGeminiCall(systemText, userText){
+async function batchGeminiCall(systemText, userText, think = 'high'){
   const keys = Array.isArray(CORRTR_GEMINI_KEYS) ? CORRTR_GEMINI_KEYS : [];
   if(!keys.length) throw new Error('NO_KEYS');
   let lastErr = null;
@@ -7835,10 +8120,7 @@ async function batchGeminiCall(systemText, userText){
       const apiKey = (keys[idx] && keys[idx].key || '').trim();
       if(!apiKey) continue;
       try{
-        const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${BATCH_GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ systemInstruction: { parts: [{ text: systemText }] }, contents: [{ role: 'user', parts: [{ text: userText }] }], generationConfig: { temperature: 0.2 } })
-        });
+        const resp = await sdTranslateFetch(apiKey, { think, systemInstruction: { parts: [{ text: systemText }] }, contents: [{ role: 'user', parts: [{ text: userText }] }] });
         if(!resp.ok){
           let detail = ''; try{ const b = await resp.json(); detail = (b && b.error && b.error.message) || ''; }catch(e){}
           throw new Error(resp.status + (detail ? ': ' + detail : ''));
@@ -7883,15 +8165,51 @@ async function batchTranslateGemini(it){
   const names = rcKey ? corrLetterKnownNamesBlock(rcKey) : '';
   const system = 'You translate sponsor-to-child letters for a child sponsorship programme in Cambodia. Translate the English letter into natural, warm, simple Khmer (ភាសាខ្មែរ) that a child can read.\n' +
     'STRICT RULES:\n1. Write EVERY name of a person, place or organisation, every abbreviation (for example USPS, NIV) and every Bible book name in Khmer script, transliterated phonetically. Do not leave any Latin (English) letters. The only exception: reference codes that mix letters and digits (for example tracking numbers) stay exactly as written.\n' +
-    '2. Keep all numbers and dates correct.\n3. Keep the paragraph breaks exactly (a blank line between paragraphs).\n4. Do not add, remove or explain anything. Output ONLY the Khmer letter.' +
+    '2. Keep all numbers and dates correct.\n3. Keep the paragraph breaks exactly (a blank line between paragraphs).\n4. Do not add, remove or explain anything. Output ONLY the Khmer letter.' + SD_KH_STYLE + SD_BIBLE_RULE +
     (names ? ('\n\nPeople already on file — use these exact Khmer spellings whenever they are named:\n' + names) : '') + batchGlossaryHints(it);
-  return await batchGeminiCall(system, it.original);
+  const draft = await batchGeminiCall(system, it.original);
+  const proof = await sdProofreadKhmer(it.original, draft);
+  it.proofSkipped = !proof.checked;
+  return await applyBibleVerses(proof.text);
 }
-async function batchTranslateGoogle(it){ return await batchGoogleLines(it.original, 'en', 'km'); }
+async function batchTranslateGoogle(it){ it.proofSkipped = false; return await sdGoogleEn2Kh(it.original); }
+/* English -> Khmer with Google Translate. A quoted Bible verse that has a reference is kept out of
+   machine translation and filled the same way as with Gemini (saved verses, then YouVersion). */
+function sdFindVerses(text){
+  const books = Object.keys(BIBLE_USFM).map(k => k.replace(/^([1-3])/, '$1 ?')).concat(['psalms', 'song ?of ?songs', 'song ?of ?solomon'])
+    .map(k => k.replace('songofsongs', 'song ?of ?songs')).join('|');
+  const ref = '(?:' + books + ') ?\\d{1,3}:\\d{1,3}(?:\\s?[-–—]\\s?\\d{1,3})?';
+  const ver = '(?:\\s*,?\\s*\\(?(?:NIV|ESV|KJV|NKJV|NLT|NRSV|MSG|CEV|GNT|NASB)\\b\\)?)?';
+  const quote = '[“"]([^“”"]{8,600})[”"]';
+  const found = [];
+  const add = (start, end, q, r) => { if(!found.some(f => start < f.end && end > f.start)) found.push({ start, end, quote: q, ref: r }); };
+  // "verse" (John 3:16)
+  for(const m of text.matchAll(new RegExp(quote + '\\s*[.,;]?\\s*[\\(\\[\\-–—~]?\\s*\\b(' + ref + ')' + ver + '[\\)\\]]?', 'gi'))) add(m.index, m.index + m[0].length, m[1], m[2]);
+  // John 3:16 says, "verse"
+  for(const m of text.matchAll(new RegExp('\\b(' + ref + ')' + ver + '\\s*(?:says|tells us|states|reads)?\\s*[,:\\-–—]?\\s*' + quote, 'gi'))){
+    const at = m.index + m[0].search(/[“"]/); add(at, m.index + m[0].length, m[2], m[1]);
+  }
+  return found.sort((a, b) => a.start - b.start);
+}
+async function sdGoogleEn2Kh(source){
+  const text = String(source || '').replace(/\r\n?/g, '\n');
+  const clean = s => String(s || '').replace(/[\[\]|]/g, ' ').trim();
+  const piece = async seg => seg.trim() ? seg.match(/^\s*/)[0] + await batchGoogleLines(seg, 'en', 'km') + seg.match(/\s*$/)[0] : seg;
+  let out = '', last = 0;
+  for(const v of sdFindVerses(text)){
+    out += await piece(text.slice(last, v.start));
+    const khRef = clean(await batchGoogleOnce(v.ref, 'en', 'km'));
+    const own = clean(await batchGoogleOnce(v.quote, 'en', 'km'));
+    out += '[[VERSE|' + v.ref + '|' + khRef + '|' + own + ']]';
+    last = v.end;
+  }
+  out += await piece(text.slice(last));
+  return await applyBibleVerses(out.trim());
+}
 
 // ---------- translation check ----------
 function batchLatinLeft(text){
-  const t = String(text || '').replace(/https?:\/\/\S+/gi, ' ').replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, ' ');
+  const t = String(text || '').replace(/【[^】]*】/g, ' ').replace(/https?:\/\/\S+/gi, ' ').replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, ' ');
   const toks = t.match(/[A-Za-z0-9][A-Za-z0-9'’_-]*/g) || [];
   const bad = [];
   toks.forEach(tk => {
@@ -7957,6 +8275,7 @@ async function batchCheckItem(it){
   }
   const tr = String(it.translation || '');
   if(!tr.trim()){ it.status = 'error'; it.issues.push({ lvl: 'error', msg: 'Translation is empty' + (it.error ? ' (' + it.error + ')' : '') + '.' }); return; }
+  if(it.proofSkipped) it.issues.push({ lvl: 'warn', msg: 'The second spelling check did not run. Please read this letter.' });
   // 1) no English left (names, places, abbreviations) — fix automatically
   for(let tries = 0; tries < 2; tries++){
     const left = batchLatinLeft(it.translation);
@@ -7966,6 +8285,9 @@ async function batchCheckItem(it){
   const still = batchLatinLeft(it.translation);
   if(still.length) it.issues.push({ lvl: 'warn', msg: 'English words still left: ' + still.join(', ') });
   if(it.fixNotes.length) it.issues.push({ lvl: 'fix', msg: 'Names / English words written in Khmer: ' + it.fixNotes.join('; ') });
+  if(/【/.test(it.translation)) it.issues.push({ lvl: 'warn', msg: 'A Bible verse needs to be added or checked.' });
+  if(SD_THAI_RE.test(it.translation)) it.issues.push({ lvl: 'error', msg: 'Foreign letters in the translation. Please correct them.' });
+  if(it.translation.includes('មិនមែនពាក្យក្នុងព្រះគម្ពីរផ្លូវការ')) it.issues.push({ lvl: 'warn', msg: 'A Bible verse is not the official wording.' });
   // 2) really Khmer?
   const kh = (it.translation.match(/[ក-៿]/g) || []).length, lat = (it.translation.match(/[A-Za-z]/g) || []).length;
   if(kh / Math.max(1, kh + lat) < 0.6) it.issues.push({ lvl: 'error', msg: 'The result is not mostly Khmer.' });
@@ -8084,7 +8406,7 @@ async function batchBuildDocx(){
         const pair = cells[i + 1] ? [cells[i], cells[i + 1]] : [cells[i], '<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/></w:tcPr><w:p/></w:tc>'];
         rows.push(`<w:tr><w:trPr><w:cantSplit/></w:trPr>${pair.join('')}</w:tr>`);
       }
-      body += `<w:p><w:pPr><w:spacing w:before="200" w:after="80"/></w:pPr><w:r><w:rPr>${KH_FONT}<w:b/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t xml:space="preserve">រូបថតពីអ្នកឧបត្ថម្ភ · Sponsor Photos</w:t></w:r></w:p>` +
+      body += `<w:p><w:pPr><w:spacing w:before="200" w:after="80"/></w:pPr><w:r><w:rPr>${KH_FONT}<w:b/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t xml:space="preserve">រូបថតពីអ្នកទំនុកបំរុង · Sponsor Photos</w:t></w:r></w:p>` +
         `<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/><w:tblBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/><w:insideH w:val="nil"/><w:insideV w:val="nil"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid>${rows.join('')}</w:tbl>`;
     }
   });
@@ -8230,7 +8552,7 @@ function renderCorrLetterTranslator(){
   const isEn2Kh = CORRTR_DIRECTION === 'en2kh';
   const inputLabelKh = isEn2Kh ? 'អត្ថបទសំបុត្រជាភាសាអង់គ្លេស' : 'អត្ថបទសំបុត្រជាភាសាខ្មែរ';
   const inputLabelEn = isEn2Kh ? 'Letter text (English)' : 'Letter text (Khmer)';
-  const outputLabelKh = isEn2Kh ? 'ការបកប្រែជាភាសាខ្មែរ (សម្រាប់កុមារ)' : 'ការបកប្រែជាភាសាអង់គ្លេស (សម្រាប់អ្នកឧបត្ថម្ភ)';
+  const outputLabelKh = isEn2Kh ? 'ការបកប្រែជាភាសាខ្មែរ (សម្រាប់កុមារ)' : 'ការបកប្រែជាភាសាអង់គ្លេស (សម្រាប់អ្នកទំនុកបំរុង)';
   const outputLabelEn = isEn2Kh ? 'Khmer translation (for the child)' : 'English translation (for the sponsor)';
 
   // Up to 5 sponsor-sent photos that get printed under the letter in the Word download —
@@ -8294,16 +8616,17 @@ function renderCorrLetterTranslator(){
     </div>
   </div>
   <div class="sd-card" style="margin-bottom:16px;">
-    <div class="sd-section-title khmer">រូបថតពីអ្នកឧបត្ថម្ភ (ស្រេចចិត្ត)</div>
+    <div class="sd-section-title khmer">រូបថតពីអ្នកទំនុកបំរុង (ស្រេចចិត្ត)</div>
     <div class="sub" style="margin-bottom:6px;">Sponsor photos to attach (optional) — up to 5, printed under the letter in the Word download</div>
     ${canAddMorePhotos ? `
     <div class="sd-drop" id="corrtrPhotosDropZone">
-      <div class="khmer">📷 ចុច ឬអូសរូបថតឧបត្ថម្ភមកទីនេះ</div>
+      <div class="khmer">📷 ចុច ឬអូសរូបថតពីអ្នកទំនុកបំរុងមកទីនេះ</div>
       <div class="sub">Click or drag sponsor photos here (${CORRTR_SPONSOR_PHOTOS.length}/5 added)</div>
       <input type="file" id="corrtrPhotosInput" accept="image/*" multiple style="display:none;"/>
     </div>` : ``}
     ${sponsorPhotosThumbs}
   </div>
+  ${bibleCardHtml()}
   ${batchRenderHtml()}
   ${corrLetterHistoryHtml()}
   ${corrLetterArchiveHtml()}
@@ -8354,6 +8677,7 @@ async function fetchLetterTranslation(){
 }
 // Google Translate's public web endpoint — no API key, no proxy, no setup.
 async function fetchLetterTranslationGoogle(text){
+  if(CORRTR_DIRECTION === 'en2kh') return await sdGoogleEn2Kh(text);
   const sl = CORRTR_DIRECTION === 'en2kh' ? 'en' : 'km';
   const tl = CORRTR_DIRECTION === 'en2kh' ? 'km' : 'en';
   const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=${tl}&dt=t&q=${encodeURIComponent(text)}`;
@@ -8409,16 +8733,12 @@ async function geminiGenerateContentOnce(apiKey, text, childId){
   const sourceLabel = isEn2Kh ? 'English' : 'Khmer (ភាសាខ្មែរ)';
   const namesBlock = corrLetterKnownNamesBlock(childId);
   const namesInstruction = namesBlock ? `\n\nThe people in this letter (child, sponsor, and/or parents) are already on file with these exact name spellings — use these spellings verbatim whenever that person is named, in either language, rather than translating the name as an ordinary word or inventing a different transliteration:\n${namesBlock}\nFor any other personal name that appears but isn't listed above, transliterate it phonetically rather than translating it as a word.` : '';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const resp = await sdTranslateFetch(apiKey, {
+      think: 'high',
       systemInstruction: {
-        parts: [{ text: `You translate correspondence letters between a child sponsorship program's registered child and their sponsor. Translate the given ${sourceLabel} text into natural, warm, easy-to-read ${targetLabel}, suitable for a child or a sponsor to read. Respond with ONLY the translated text — no notes, no explanation, no markdown, no quotation marks.${namesInstruction}` }]
+        parts: [{ text: `You translate correspondence letters between a child sponsorship program's registered child and their sponsor. Translate the given ${sourceLabel} text into natural, warm, easy-to-read ${targetLabel}, suitable for a child or a sponsor to read. Respond with ONLY the translated text — no notes, no explanation, no markdown, no quotation marks.${isEn2Kh ? SD_KH_STYLE + SD_BIBLE_RULE : ''}${namesInstruction}` }]
       },
       contents: [{ role: 'user', parts: [{ text }] }]
-    })
   });
   if(!resp.ok){
     let detail = '';
@@ -8427,7 +8747,11 @@ async function geminiGenerateContentOnce(apiKey, text, childId){
   }
   const data = await resp.json();
   const parts = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
-  return Array.isArray(parts) ? parts.map(p => p.text || '').join('').trim() : '';
+  const out = Array.isArray(parts) ? parts.map(p => p.text || '').join('').trim() : '';
+  if(!isEn2Kh || !out) return out;
+  const proof = await sdProofreadKhmer(text, out);
+  sdProofNotice(proof.checked);
+  return await applyBibleVerses(proof.text);
 }
 // Reads a File (image or PDF) as a base64 string (no data: prefix) for sending to Gemini.
 function fileToBase64(file){
@@ -8528,20 +8852,16 @@ async function geminiGenerateContentFromFileOnce(apiKey, base64, mimeType, child
   const sourceLabel = isEn2Kh ? 'English' : 'Khmer (ភាសាខ្មែរ)';
   const namesBlock = corrLetterKnownNamesBlock(childId);
   const namesInstruction = namesBlock ? `\n\nThe people in this letter (child, sponsor, and/or parents) are already on file with these exact name spellings — use these spellings verbatim whenever that person is named, in either language (both in the transcription and the translation), rather than translating the name as an ordinary word or inventing a different transliteration:\n${namesBlock}\nFor any other personal name that appears but isn't listed above, transliterate it phonetically rather than translating it as a word.` : '';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const resp = await sdTranslateFetch(apiKey, {
+      think: 'high',
       systemInstruction: {
-        parts: [{ text: `You read a photographed or scanned correspondence letter between a child sponsorship program's registered child and their sponsor. The letter is written in ${sourceLabel}. First transcribe the original ${sourceLabel} text exactly as written (correcting only obvious scanning/handwriting misreads), then translate it into natural, warm, easy-to-read ${targetLabel} suitable for a child or sponsor to read. Respond with ONLY a JSON object in this exact shape and nothing else — no markdown fences, no commentary: {"original":"<transcribed text>","translation":"<translated text>"}${namesInstruction}` }]
+        parts: [{ text: `You read a photographed or scanned correspondence letter between a child sponsorship program's registered child and their sponsor. The letter is written in ${sourceLabel}. First transcribe the original ${sourceLabel} text exactly as written (correcting only obvious scanning/handwriting misreads), then translate it into natural, warm, easy-to-read ${targetLabel} suitable for a child or sponsor to read. Respond with ONLY a JSON object in this exact shape and nothing else — no markdown fences, no commentary: {"original":"<transcribed text>","translation":"<translated text>"}${isEn2Kh ? SD_KH_STYLE + SD_BIBLE_RULE : ''}${namesInstruction}` }]
       },
       contents: [{ role: 'user', parts: [
         { inlineData: { mimeType, data: base64 } },
         { text: 'Transcribe and translate this letter.' }
       ] }],
       generationConfig: { responseMimeType: 'application/json' }
-    })
   });
   if(!resp.ok){
     let detail = '';
@@ -8555,7 +8875,14 @@ async function geminiGenerateContentFromFileOnce(apiKey, base64, mimeType, child
   try{
     const cleaned = raw.replace(/^```json\s*/i, '').replace(/```$/, '').trim();
     const parsed = JSON.parse(cleaned);
-    return { original: String(parsed.original || '').trim(), translation: String(parsed.translation || '').trim() };
+    const original = String(parsed.original || '').trim();
+    let translation = String(parsed.translation || '').trim();
+    if(isEn2Kh){
+      const proof = await sdProofreadKhmer(original, translation);
+      sdProofNotice(proof.checked);
+      translation = await applyBibleVerses(proof.text);
+    }
+    return { original, translation };
   }catch(e){
     // Not valid JSON — fall back to treating the raw text as the translation only.
     return { original: '', translation: raw };
@@ -8765,6 +9092,17 @@ function corrSponsorKhForLetter(rcInfo){
   const p = splitSponsorNameParts(txt);
   return [p.first, p.last].filter(Boolean).join(' ');
 }
+// Child's village and sponsor's name for a letter sheet. Sponsor: verified Khmer spelling, else English.
+function corrLetterSheetInfo(rc){
+  const code = String((rc && rc.childId) || '');
+  const key = DB.rc[code] ? code : batchResolveRc(code);
+  const r = key ? DB.rc[key] : null;
+  let village = (r ? villageNameOf(r) : (rc && rc.village)) || '';
+  if(village.indexOf('Unspecified') >= 0) village = '';
+  const sponsorEn = r ? String(r.SponsorNameEn || '').trim() : String((rc && rc.sponsorName) || '').split(' / ')[0].trim();
+  const sponsorKh = corrSponsorKhForLetter(r ? { childId: key } : rc);
+  return { village, sponsorEn, sponsorKh };
+}
 function corrTplBlocks(text){
   return String(text || '').replace(/\r\n?/g, '\n').split(/\n{2,}/).map(b => b.replace(/^\n+|\n+$/g, '')).filter(b => b.trim() !== '');
 }
@@ -8800,9 +9138,12 @@ function corrTplLetterXml(o){
   if(hasInfo){
     if(code) out.push(line((isKh ? 'លេខកូដ ' : 'RC code: ') + code + (o.codeSuffix || '')));
     if(fullName) out.push(line((isKh ? 'ឈ្មោះកុមារៈ ' : 'Child\u2019s name: ') + fullName));
+    const info = corrLetterSheetInfo(rc), blank = '....................';
+    out.push(line((isKh ? 'ភូមិ៖ ' : 'Village: ') + (info.village || blank)));
+    out.push(line((isKh ? 'ឈ្មោះអ្នកទំនុកបំរុង៖ ' : 'Sponsor\u2019s name: ') + ((isKh ? (info.sponsorKh || info.sponsorEn) : (info.sponsorEn || info.sponsorKh)) || blank)));
     out.push(CORR_TPL_DOTTED);
   }
-  let blocks = corrTplBlocks(o.text);
+  let blocks = corrTplBlocks(isKh && o.direction !== 'kh2en' ? sdSponsorTerm(o.text) : o.text);
   if(isKh && fromSponsor && callName){
     // the template already prints the greeting line — don't repeat one the translation starts with
     if(blocks.length && /^\s*ជូនចំពោះ/.test(blocks[0]) && blocks[0].split('\n').length === 1) blocks = blocks.slice(1);
@@ -8858,7 +9199,7 @@ async function buildCorrLetterDocxBlobCore({ englishText, khmerText, photos, rcI
       const pair = cells[i+1] ? [cells[i], cells[i+1]] : [cells[i], `<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/></w:tcPr><w:p/></w:tc>`];
       rows.push(`<w:tr>${pair.join('')}</w:tr>`);
     }
-    const photosHeading = `<w:p><w:pPr><w:spacing w:before="280" w:after="120"/></w:pPr><w:r><w:rPr>${KH_FONT}<w:b/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t xml:space="preserve">រូបថតពីអ្នកឧបត្ថម្ភ · Sponsor Photos</w:t></w:r></w:p>`;
+    const photosHeading = `<w:p><w:pPr><w:spacing w:before="280" w:after="120"/></w:pPr><w:r><w:rPr>${KH_FONT}<w:b/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t xml:space="preserve">រូបថតពីអ្នកទំនុកបំរុង · Sponsor Photos</w:t></w:r></w:p>`;
     photosXml = photosHeading + `<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/><w:tblBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/><w:insideH w:val="nil"/><w:insideV w:val="nil"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid>${rows.join('')}</w:tbl>`;
   } else {
     CORR_DOCX_LAST_RELS = [];
@@ -9029,15 +9370,10 @@ async function geminiSampleLetterOnce(apiKey, child, context, mode){
   const userPrompt = mode === 'gn'
     ? `Child's name: ${child.name}. Age: ${ageLabel}. Items purchased for this child through their sponsor's Gift Notification (GN):\n${context}\n\nWrite the sample thank-you letter now.`
     : `Child's name: ${child.name}. Age: ${ageLabel}. Here is the sponsor's letter (or its meaning/summary) that this child is replying to:\n${context}\n\nWrite the sample reply letter now.`;
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: systemPrompt }] },
+  const resp = await sdTranslateFetch(apiKey, {
+      systemInstruction: { parts: [{ text: systemPrompt + SD_KH_STYLE }] },
       contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
       generationConfig: { responseMimeType: 'application/json' }
-    })
   });
   if(!resp.ok){ const e = new Error('HTTP ' + resp.status); e.status = resp.status; throw e; }
   const data = await resp.json();
@@ -9047,7 +9383,7 @@ async function geminiSampleLetterOnce(apiKey, child, context, mode){
   const cleaned = raw.replace(/^```json\s*/i, '').replace(/```$/, '').trim();
   const parsed = JSON.parse(cleaned);
   if(!parsed || !parsed.kh) throw new Error('EMPTY_RESPONSE');
-  return { kh: String(parsed.kh).trim(), en: String(parsed.en || '').trim() };
+  return { kh: await sdFixThai(String(parsed.kh).trim()), en: String(parsed.en || '').trim() };
 }
 
 // Tries each saved Gemini key in turn (starting from whichever worked last time,
@@ -9090,7 +9426,7 @@ async function runSampleLetterGeneration(){
   if(!context){
     SAMPLETR_ERROR = SAMPLETR_MODE === 'gn'
       ? 'សូមបិទភ្ជាប់បញ្ជីទំនិញដែលបានទិញសិន · Paste the list of items purchased first.'
-      : 'សូមបិទភ្ជាប់អត្ថបទ (ឬអត្ថន័យ) សំបុត្ររបស់អ្នកឧបត្ថម្ភសិន · Paste the sponsor\'s letter text (or its meaning) first.';
+      : 'សូមបិទភ្ជាប់អត្ថបទ (ឬអត្ថន័យ) សំបុត្ររបស់អ្នកទំនុកបំរុងសិន · Paste the sponsor\'s letter text (or its meaning) first.';
     render(); return;
   }
   const roster = parseSampleLetterRoster(SAMPLETR_ROSTER);
@@ -9160,6 +9496,11 @@ const GN_LETTER_BOTTOM_ICON_SVG = `
 </svg>`;
 
 function esc4gn(s){ return esc(String(s || '')); }
+function gnSheetFieldsHtml(id){
+  const i = corrLetterSheetInfo({ childId: id }), blank = '.'.repeat(40);
+  const f = (en, kh, v) => `<div class="gn-letter-field">${en} <span class="bar">|</span> <span class="khmer">${kh}</span> <span class="fill">${esc4gn(v) || blank}</span></div>`;
+  return f('Village', 'ភូមិ', i.village) + f('Sponsor name', 'ឈ្មោះអ្នកទំនុកបំរុង', i.sponsorKh || i.sponsorEn);
+}
 
 // Fixed Khmer "fill-in-the-blank" GN thank-you templates — for a CVC to print and have
 // the child complete BY HAND (the two blank runs are: what was bought, and what it's used
@@ -9169,7 +9510,7 @@ function esc4gn(s){ return esc(String(s || '')); }
 const GN_BLANK_LETTER_TEMPLATES = [
   { key: 'short', label_kh: 'គំរូខ្លី (សម្រាប់កុមារតូច)', label_en: 'Shorter template (younger children)',
     text:
-`ជំរាបសួរអ្នកឧបត្ថម្ភ! ខ្ញុំពិតជាសប្បាយរីករាយណាស់ដែលបានទទួលកាដូពិសេសពីអ្នក។ ខ្ញុំនិងគ្រួសារបានយកថវិកានេះទៅទិញ................................................................................................................................................។ ខ្ញុំនិងគ្រួសាររបស់ខ្ញុំនឹងប្រើប្រាស់សម្ភារៈទាំងនេះសម្រាប់...........................................។ ខ្ញុំសង្ឃឹមថាថ្ងៃណាមួយនឹងបានជួបអ្នកផ្ទាល់ និងថតរូបជាមួយអ្នក។ តើអាកាសធាតុនៅក្នុងប្រទេសរបស់អ្នកត្រជាក់ខ្លាំងដែរឬទេ? ខ្ញុំសូមអរគុណនូវសណ្តានចិត្តស្រលាញ់ និងជួយដល់កុមារនៅក្នុងសហគមន៍របស់ខ្ញុំឱ្យមានជីវិតកាន់តែប្រសើរឡើង។ ខ្ញុំសូមជូនពរឱ្យអ្នកមានសុខភាពល្អ សុវត្ថិភាព និងជោគជ័យក្នុងភារកិច្ចការងារ។ សូមព្រះប្រទានពរ!\nដោយក្តីស្រលាញ់ពីខ្ញុំ` },
+`ជំរាបសួរអ្នកទំនុកបំរុង! ខ្ញុំពិតជាសប្បាយរីករាយណាស់ដែលបានទទួលកាដូពិសេសពីអ្នក។ ខ្ញុំនិងគ្រួសារបានយកថវិកានេះទៅទិញ................................................................................................................................................។ ខ្ញុំនិងគ្រួសាររបស់ខ្ញុំនឹងប្រើប្រាស់សម្ភារៈទាំងនេះសម្រាប់...........................................។ ខ្ញុំសង្ឃឹមថាថ្ងៃណាមួយនឹងបានជួបអ្នកផ្ទាល់ និងថតរូបជាមួយអ្នក។ តើអាកាសធាតុនៅក្នុងប្រទេសរបស់អ្នកត្រជាក់ខ្លាំងដែរឬទេ? ខ្ញុំសូមអរគុណនូវសណ្តានចិត្តស្រលាញ់ និងជួយដល់កុមារនៅក្នុងសហគមន៍របស់ខ្ញុំឱ្យមានជីវិតកាន់តែប្រសើរឡើង។ ខ្ញុំសូមជូនពរឱ្យអ្នកមានសុខភាពល្អ សុវត្ថិភាព និងជោគជ័យក្នុងភារកិច្ចការងារ។ សូមព្រះប្រទានពរ!\nដោយក្តីស្រលាញ់ពីខ្ញុំ` },
   { key: 'long', label_kh: 'គំរូវែង (សម្រាប់កុមារធំ)', label_en: 'Longer template (older children)',
     text:
 `ខ្ញុំពិតជាសប្បាយរីករាយណាស់ដែលបានទទួលកាដូពិសេសពីអ្នក។ ខ្ញុំនិងគ្រួសារបានសម្រេចចិត្តយកថវិកានេះទៅទិញ..............................................................................................................................................................។ សម្ភារៈទាំងនេះពិតជាចាំបាច់ណាស់សម្រាប់ខ្ញុំនិងគ្រួសាររបស់ខ្ញុំ។ តើអ្នកសុខសប្បាយជាទេ? ខ្ញុំសង្ឃឹមថាអ្នកនិងគ្រួសាររបស់អ្នកសុខសប្បាយធម្មតា។ ខ្ញុំសូមអរគុណអ្នកដែលផ្តល់ក្តីស្រលាញ់ និងជួយអភិវឌ្ឍសហគមន៍របស់ខ្ញុំឱ្យមានភាពប្រសើរឡើង។\nខ្ញុំសូមជូនពរឱ្យអ្នកមានសុខភាពល្អ សុវត្ថិភាព និងមានសុភមង្គលក្នុងគ្រួសារ។ សូមព្រះប្រទានពរ!\nដោយក្តីស្រលាញ់ពីខ្ញុំ` } ];
@@ -9202,6 +9543,7 @@ function gnBlankTemplatePageHtml(child){
     <div class="gn-letter-footer">
       <div class="gn-letter-field">Child name <span class="bar">|</span> <span class="khmer">ឈ្មោះកុមារ</span> <span class="fill">${esc4gn(child.name) || dots(40)}</span></div>
       <div class="gn-letter-field">Child ID <span class="bar">|</span> <span class="khmer">លេខសម្គាល់កុមារ</span> <span class="fill">${esc4gn(child.id) || dots(40)}</span></div>
+      ${gnSheetFieldsHtml(child.id)}
       <div class="gn-letter-field">Area Programme <span class="bar">|</span> <span class="khmer">តំបន់អភិវឌ្ឍន៍</span> <span class="fill">${dots(40)}</span></div>
       <div class="gn-letter-field">Facilitator name/notes <span class="bar">|</span> <span class="khmer">ឈ្មោះអ្នកសម្របសម្រួល/កំណត់ត្រា</span> <span class="fill">${dots(30)}</span></div>
     </div>
@@ -9276,6 +9618,7 @@ function gnReplyLetterPageHtml(r){
     <div class="gn-letter-footer">
       <div class="gn-letter-field">Child name <span class="bar">|</span> <span class="khmer">ឈ្មោះកុមារ</span> <span class="fill">${esc4gn(r.name) || dots(40)}</span></div>
       <div class="gn-letter-field">Child ID <span class="bar">|</span> <span class="khmer">លេខសម្គាល់កុមារ</span> <span class="fill">${esc4gn(r.id) || dots(40)}</span></div>
+      ${gnSheetFieldsHtml(r.id)}
       <div class="gn-letter-field">Area Programme <span class="bar">|</span> <span class="khmer">តំបន់អភិវឌ្ឍន៍</span> <span class="fill">${dots(40)}</span></div>
       <div class="gn-letter-field">Facilitator name/notes <span class="bar">|</span> <span class="khmer">ឈ្មោះអ្នកសម្របសម្រួល/កំណត់ត្រា</span> <span class="fill">${dots(30)}</span></div>
     </div>
@@ -9353,14 +9696,14 @@ async function downloadSampleLettersDocx(){
 function sampleLetterModeToggleHtml(){
   return `
     <div class="sd-row" style="gap:8px; margin-bottom:12px; flex-wrap:wrap;">
-      <button class="sd-btn ${SAMPLETR_MODE==='reply'?'gold':'ghost'}" data-sampletr-mode="reply" type="button">✉️ <span class="khmer">ឆ្លើយតបសំបុត្រអ្នកឧបត្ថម្ភ</span> · Reply to Sponsor Letter</button>
+      <button class="sd-btn ${SAMPLETR_MODE==='reply'?'gold':'ghost'}" data-sampletr-mode="reply" type="button">✉️ <span class="khmer">ឆ្លើយតបសំបុត្រអ្នកទំនុកបំរុង</span> · Reply to Sponsor Letter</button>
       <button class="sd-btn ${SAMPLETR_MODE==='gn'?'gold':'ghost'}" data-sampletr-mode="gn" type="button">🎁 <span class="khmer">អរគុណសម្រាប់ GN</span> · GN Thank-you</button>
     </div>`;
 }
 
 function renderSampleLetterGenerator(){
   const isGn = SAMPLETR_MODE === 'gn';
-  const contextLabelKh = isGn ? 'បញ្ជីទំនិញដែលបានទិញ (GN)' : 'អត្ថបទ ឬអត្ថន័យសំបុត្ររបស់អ្នកឧបត្ថម្ភ';
+  const contextLabelKh = isGn ? 'បញ្ជីទំនិញដែលបានទិញ (GN)' : 'អត្ថបទ ឬអត្ថន័យសំបុត្ររបស់អ្នកទំនុកបំរុង';
   const contextLabelEn = isGn ? 'Items purchased (GN)' : "Sponsor's letter text (or its meaning)";
   const contextPlaceholder = isGn
     ? 'ឧ. សំលៀកបំពាក់សាលា ២ សំណុំ, ស្បែកជើង ១ គូ, សៀវភៅសិក្សា…\ne.g. 2 sets of school uniform, 1 pair of shoes, exercise books…'
@@ -11259,7 +11602,7 @@ function renderManualCorrSection(){
         <thead><tr>
           <th>លេខកូដកុមារ · Child ID</th><th>ឈ្មោះកុមារ · Child Name</th><th>ភេទ · Gender</th><th>អាយុ · Age</th>
           <th>ភូមិ · Village</th><th>សំបុត្រ · Correspondence</th><th>RC Status</th>
-          <th>ឈ្មោះអ្នកទំនុកបម្រុង · Sponsor Name</th><th>វត្តមានកុមារ · Child Presence</th>
+          <th>ឈ្មោះអ្នកទំនុកបំរុង · Sponsor Name</th><th>វត្តមានកុមារ · Child Presence</th>
         </tr></thead>
         <tbody>${tableRows}</tbody>
       </table>
@@ -11279,7 +11622,7 @@ async function exportManualCorrXLSX(){
   const notFoundCount = rows.filter(r => !r.found).length;
   const subtitle = `សរុប ${rows.length} កុមារ (${rows.length - notFoundCount} found${notFoundCount ? `, ${notFoundCount} not found` : ''}) — សរុបតាមប្រភេទសំបុត្រ · Totals by correspondence type: ${totalsText}`;
 
-  const headers = ['លេខកូដកុមារ · Child ID','ឈ្មោះកុមារ · Child Name','ភេទ · Gender','អាយុ · Age','ភូមិ · Village','សំបុត្រ · Correspondence','RC Status','ឈ្មោះអ្នកទំនុកបម្រុង · Sponsor Name','វត្តមានកុមារ · Child Presence'];
+  const headers = ['លេខកូដកុមារ · Child ID','ឈ្មោះកុមារ · Child Name','ភេទ · Gender','អាយុ · Age','ភូមិ · Village','សំបុត្រ · Correspondence','RC Status','ឈ្មោះអ្នកទំនុកបំរុង · Sponsor Name','វត្តមានកុមារ · Child Presence'];
   const dataRows = rows.map(r => [
     r.id,
     r.found ? (r.name || '—') : 'រកមិនឃើញ · Not found',
@@ -13775,7 +14118,7 @@ function renderCupCuv(){
   </div>
   ${(CURRENT_USER && CURRENT_USER.role === 'admin') ? `
   <div class="sd-card" style="margin-bottom:12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-    <div class="khmer" style="flex:1 1 260px;font-size:13px;">បញ្ជីកុមារ និងអ្នកឧបត្ថម្ភសម្រាប់កម្មវិធី CUP/CUV Offline · Sponsor list for the CUP/CUV Offline app<br><small style="opacity:.7;">ផ្ញើដោយស្វ័យប្រវត្តិពេលបញ្ជី RC ផ្លាស់ប្តូរ · Sent automatically whenever the RC roster changes (admin session).</small></div>
+    <div class="khmer" style="flex:1 1 260px;font-size:13px;">បញ្ជីកុមារ និងអ្នកទំនុកបំរុងសម្រាប់កម្មវិធី CUP/CUV Offline · Sponsor list for the CUP/CUV Offline app<br><small style="opacity:.7;">ផ្ញើដោយស្វ័យប្រវត្តិពេលបញ្ជី RC ផ្លាស់ប្តូរ · Sent automatically whenever the RC roster changes (admin session).</small></div>
     <button class="sd-btn gold small" data-cupfeed-publish>🔄 Publish now</button>
     <span id="cupFeedStatus" style="font-size:12px;"></span>
   </div>` : ''}
