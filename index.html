@@ -18237,14 +18237,24 @@ document.addEventListener('DOMContentLoaded', () => {
     try{
       if('Notification' in window){
         if(Notification.permission === 'granted'){
-          new Notification('MBR2 Dashboard — daily alert', { body: digestText(summary) });
+          sdNotify('MBR2 Dashboard — daily alert', digestText(summary));
         } else if(Notification.permission !== 'denied'){
           Notification.requestPermission().then(p => {
-            if(p === 'granted') new Notification('MBR2 Dashboard — daily alert', { body: digestText(summary) });
+            if(p === 'granted') sdNotify('MBR2 Dashboard — daily alert', digestText(summary));
           });
         }
       }
     }catch(e){}
+  }
+
+  // Android browsers reject new Notification(), so show it through the service worker.
+  function sdNotify(title, body){
+    const direct = () => { try{ new Notification(title, { body }); }catch(e){ console.warn('Notification failed:', e); } };
+    if(!('serviceWorker' in navigator)) return direct();
+    navigator.serviceWorker.getRegistration().then(reg => {
+      if(reg && reg.active) return reg.showNotification(title, { body });
+      direct();
+    }).catch(direct);
   }
 
   // The login screen replaces mainEl's content in place (no page reload), so
